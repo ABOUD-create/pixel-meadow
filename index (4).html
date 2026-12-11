@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pixel Meadow</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      background: #090c14;
+      overflow: hidden;
+      font-family: Menlo, Consolas, monospace;
+    }
+    #stage {
+      position: fixed;
+      inset: 0;
+      display: grid;
+      place-items: center;
+    }
+    canvas {
+      display: block;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      cursor: pointer;
+    }
+    #hud {
+      position: fixed;
+      bottom: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 5px 12px;
+      border-radius: 6px;
+      background: rgba(10, 14, 24, 0.62);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      font-size: 11px;
+      line-height: 1.3;
+      color: rgba(255, 255, 255, 0.9);
+      pointer-events: none;
+      user-select: none;
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <canvas id="scene"></canvas>
+  </div>
+  <div id="hud">Click to change the light (Morning) - press R</div>
+
+  <script>
+    const W = 320;
+    const H = 180;
+    const TAO = Math.PI * 2;
+
+    const canvas = document.getElementById("scene");
+    const ctx = canvas.getContext("2d", { alpha: false });
+    const hud = document.getElementById("hud");
+
+    canvas.width = W;
+    canvas.height = H;
+    ctx.imageSmoothingEnabled = false;
+
+    function resizeCanvas() {
+      const scale = Math.max(1, Math.min(window.innerWidth / W, window.innerHeight / H));
+      canvas.style.width = `${Math.floor(W * scale)}px`;
+      canvas.style.height = `${Math.floor(H * scale)}px`;
+    }
+    resizeCanvas();
+    window.addEventListener("resize", resizeCanvas);
+
+    let rngState = 202739;
+    const rand = () => {
+      rngState = (rngState * 16807) % 2147483647;
+      return (rngState - 1) / 2147483646;
+    };
+
+    const lerp = (a, b, t) => a + (b - a) * t;
+    const mixColor = (c1, c2, t) => [
+      Math.round(lerp(c1[0], c2[0], t)),
+      Math.round(lerp(c1[1], c2[1], t)),
+      Math.round(lerp(c1[2], c2[2], t))
+    ];
+    const rgba = (c, alpha = 1) => `rgba(${c[0]}, ${c[1]}, ${c[2]}, ${alpha})`;
+
+    function px(x, y, w, h, color) {
+      ctx.fillStyle = color;
+      ctx.fillRect(Math.round(x), Math.round(y), Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
+    }
+
+    function pixelCircle(cx, cy, r, color, alpha = 1) {
+      const radius = Math.max(1, Math.round(r));
+      const r2 = radius * radius;
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = color;
+      for (let dy = -radius; dy <= radius; dy++) {
+        for (let dx = -radius; dx <= radius; dx++) {
+          if (dx * dx + dy * dy <= r2) {
+            ctx.fillRect(Math.round(cx + dx), Math.round(cy + dy), 1, 1);
+          }
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    function pixelEllipse(cx, cy, rx, ry, color, alpha = 1) {
+      const xRad = Math.max(1, Math.round(rx));
+      const yRad = Math.max(1, Math.round(ry));
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = color;
+      for (let dy = -yRad; dy <= yRad; dy++) {
+        for (let dx = -xRad; dx <= xRad; dx++) {
+          if ((dx * dx) / (xRad * xRad) + (dy * dy) / (yRad * yRad) <= 1) {
+            ctx.fillRect(Math.round(cx + dx), Math.round(cy + dy), 1, 1);
+          }
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    const MOODS = [
+      {
+        name: "Morning",
+        skyTop: [88, 165, 232],
+        skyBot: [192, 230, 252],
+        sun: [255, 246, 198],
+        sunX: 224,
+        sunY: 38,
+        cloud: [255, 255, 255],
+        tint: [255, 247, 226],
+        tintAlpha: 0.04,
+        starAlpha: 0
+      },
+      {
+        name: "Noon",
+        skyTop: [56, 142, 224],
+        skyBot: [168, 219, 248],
+        sun: [255, 252, 228],
+        sunX: 162,
+        sunY: 26,
+        cloud: [255, 255, 255],
+        tint: [255, 255, 255],
+        tintAlpha: 0,
+        starAlpha: 0
+      },
+      {
+        name: "Sunset",
+        skyTop: [82, 52, 124],
+        skyBot: [242, 132, 92],
+        sun: [255, 198, 115],
+        sunX: 256,
+        sunY: 66,
+        cloud: [255, 202, 180],
+        tint: [255, 140, 82],
+        tintAlpha: 0.14,
+        starAlpha: 0.25
+      },
+      {
+        name: "Night",
+        skyTop: [12, 22, 48],
+        skyBot: [34, 56, 98],
+        sun: [232, 242, 255],
+        sunX: 232,
+        sunY: 34,
+        cloud: [108, 128, 166],
+        tint: [18, 32, 76],
+        tintAlpha: 0.25,
+        starAlpha: 0.92
+      }
+    ];
+
+    let moodIndex = 0;
+    const state = {
+      skyTop: [...MOODS[0].skyTop],
+      skyBot: [...MOODS[0].skyBot],
+      sun: [...MOODS[0].sun],
+      sunX: MOODS[0].sunX,
+      sunY: MOODS[0].sunY,
+      cloud: [...MOODS[0].cloud],
+      tint: [...MOODS[0].tint],
+      tintAlpha: MOODS[0].tintAlpha,
+      starAlpha: MOODS[0].starAlpha
+    };
+
+    function setMood(index) {
+      moodIndex = ((index % MOODS.length) + MOODS.length) % MOODS.length;
+      hud.textContent = `Click to change the light (${MOODS[moodIndex].name}) - press R`;
+    }
+
+    canvas.addEventListener("pointerdown", () => setMood(moodIndex + 1));
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "r" || e.key === "R") {
+        setMood(0);
+      } else if (e.key === " ") {
+        e.preventDefault();
+        setMood(moodIndex + 1);
+      }
+    });
+
+    const stars = Array.from({ length: 55 }, () => ({
+      x: Math.floor(rand() * W),
+      y: Math.floor(rand() * 88),
+      phase: rand() * TAO
+    }));
+
+    const clouds = [
+      { x: 38, y: 34, scale: 1.0, speed: 4.4 },
+      { x: 128, y: 24, scale: 1.25, speed: 3.1 },
+      { x: 244, y: 38, scale: 0.92, speed: 5.0 },
+      { x: 294, y: 52, scale: 0.76, speed: 3.7 }
+    ];
+
+    const birds = Array.from({ length: 5 }, (_, i) => ({
+      x: 36 + i * 56,
+      y: 26 + (i % 3) * 13,
+      speed: 12.5 + (i % 3) * 2.8,
+      phase: i * 1.35
+    }));
+
+    const grassBlades = Array.from({ length: 420 }, () => ({
+      x: 3 + Math.floor(rand() * (W - 6)),
+      y: 122 + Math.floor(rand() * 32),
+      h: 4 + Math.floor(rand() * 5),
+      phase: rand() * TAO,
+      tone: rand()
+    }));
+
+    const FLOWER_PALETTES = [
+      { petal: [255, 128, 175], center: [255, 232, 102] },
+      { petal: [255, 240, 118], center: [232, 138, 48] },
+      { petal: [255, 255, 255], center: [255, 196, 78] }
+    ];
+
+    const flowers = Array.from({ length: 28 }, (_, idx) => {
+      const pal = FLOWER_PALETTES[idx % FLOWER_PALETTES.length];
+      let fx = 10 + rand() * 300;
+      if (fx > 184 && fx < 214) {
+        fx += fx < 199 ? -14 : 14;
+      }
+      return {
+        x: fx,
+        y: 127 + rand() * 25,
+        stemH: 3 + Math.floor(rand() * 2),
+        phase: rand() * TAO,
+        petal: pal.petal,
+        center: pal.center
+      };
+    });
+
+    const petals = Array.from({ length: 18 }, () => ({
+      x: 44 + rand() * 84,
+      y: 74 + rand() * 44,
+      vx: 6 + rand() * 7,
+      vy: 4 + rand() * 4.5,
+      phase: rand() * TAO
+    }));
+
+    function drawSky(time) {
+      const skyH = 126;
+      for (let y = 0; y < skyH; y++) {
+        px(0, y, W, 1, rgba(mixColor(state.skyTop, state.skyBot, y / skyH)));
+      }
+
+      if (state.starAlpha > 0.01) {
+        for (const s of stars) {
+          const twinkle = 0.45 + 0.55 * Math.sin(time * 2.4 + s.phase);
+          px(s.x, s.y, 1, 1, `rgba(255, 255, 255, ${(state.starAlpha * twinkle).toFixed(2)})`);
+        }
+      }
+
+      const sunCol = rgba(state.sun);
+      pixelCircle(state.sunX, state.sunY, 14, sunCol, 0.14);
+      pixelCircle(state.sunX, state.sunY, 9, sunCol, 0.28);
+      pixelCircle(state.sunX, state.sunY, 5.5, sunCol, 0.96);
+    }
+
+    function drawCloudsAndBirds(dt, time) {
+      const cloudShadow = rgba(mixColor(state.cloud, [146, 176, 212], 0.36), 0.86);
+      const cloudMain = rgba(state.cloud, 0.97);
+
+      for (const cl of clouds) {
+        cl.x += cl.speed * dt;
+        if (cl.x > W + 45) cl.x = -45;
+
+        const r = cl.scale;
+        pixelEllipse(cl.x, cl.y + 3 * r, 18 * r, 5 * r, cloudShadow);
+        pixelCircle(cl.x - 10 * r, cl.y + 1 * r, 7 * r, cloudMain);
+        pixelCircle(cl.x - 1 * r, cl.y - 3 * r, 9 * r, cloudMain);
+        pixelCircle(cl.x + 9 * r, cl.y - 1 * r, 8 * r, cloudMain);
+        pixelCircle(cl.x + 16 * r, cl.y + 2 * r, 5 * r, cloudMain);
+      }
+
+      ctx.fillStyle = "rgba(38, 48, 72, 0.72)";
+      for (const b of birds) {
+        b.x += b.speed * dt;
+        if (b.x > W + 12) b.x = -12;
+
+        const bx = Math.round(b.x);
+        const by = Math.round(b.y + Math.sin(time * 2 + b.phase) * 2);
+        const flap = Math.sin(time * 9 + b.phase) > 0 ? -1 : 1;
+
+        ctx.fillRect(bx, by, 1, 1);
+        ctx.fillRect(bx - 1, by + flap, 1, 1);
+        ctx.fillRect(bx + 1, by + flap, 1, 1);
+        ctx.fillRect(bx - 2, by + flap * 2, 1, 1);
+        ctx.fillRect(bx + 2, by + flap * 2, 1, 1);
+      }
+    }
+
+    function drawHillsAndWater(time) {
+      const farCol = rgba(mixColor([118, 174, 144], state.tint, state.tintAlpha));
+      const midCol = rgba(mixColor([90, 150, 106], state.tint, state.tintAlpha));
+      const soilCol = rgba(mixColor([84, 60, 40], state.tint, state.tintAlpha));
+      const pathCol = rgba(mixColor([168, 134, 96], state.tint, state.tintAlpha));
+
+      for (let x = 0; x < W; x++) {
+        const y1 = Math.round(104 - Math.sin(x * 0.02 + 0.5) * 8 - Math.cos(x * 0.045) * 4);
+        px(x, y1, 1, 128 - y1, farCol);
+
+        const y2 = Math.round(112 - Math.sin(x * 0.026 + 2.1) * 6 - Math.sin(x * 0.06) * 3);
+        px(x, y2, 1, 130 - y2, midCol);
+
+        const topY = Math.round(118 + Math.sin(x * 0.018) * 3);
+        const botY = Math.round(154 + Math.sin(x * 0.025 + 1.2) * 2);
+        for (let y = topY; y < botY; y++) {
+          const k = (y - topY) / Math.max(1, botY - topY);
+          const grassCol = mixColor([116, 188, 76], [62, 128, 44], k);
+          px(x, y, 1, 1, rgba(mixColor(grassCol, state.tint, state.tintAlpha)));
+        }
+
+        const pathCenter = 212 - Math.sin((botY - 126) * 0.14) * 5;
+        const halfWidth = 2.2 + Math.max(0, (botY - 126) * 0.1);
+        if (Math.abs(x - pathCenter) <= halfWidth && x > 186 && x < 226) {
+          px(x, 126, 1, botY - 126, pathCol);
+        }
+
+        px(x, botY, 1, 3, soilCol);
+      }
+
+      for (let y = 155; y < H; y++) {
+        const k = (y - 155) / (H - 155);
+        const waterCol = mixColor([72, 152, 198], [38, 96, 142], k);
+        px(0, y, W, 1, rgba(mixColor(waterCol, state.tint, state.tintAlpha)));
+      }
+
+      for (let i = 0; i < 36; i++) {
+        const rx = Math.round(((i * 37 + Math.sin(time * 1.6 + i) * 6) % W + W) % W);
+        const ry = 158 + (i % 19);
+        const rw = 4 + (i % 6);
+        px(rx, ry, rw, 1, "rgba(224, 246, 255, 0.36)");
+      }
+    }
+
+    function drawTree(time) {
+      const tx = 66;
+      const ty = 123;
+      const sway = Math.sin(time * 1.4) * 1.1;
+
+      pixelEllipse(tx + 2, ty + 1, 20, 3, "rgba(24, 54, 18, 0.32)");
+
+      px(tx - 3, ty - 28, 6, 29, rgba(mixColor([104, 66, 40], state.tint, state.tintAlpha)));
+      px(tx - 5, ty - 3, 10, 4, rgba(mixColor([92, 58, 34], state.tint, state.tintAlpha)));
+      px(tx + 1, ty - 28, 2, 29, rgba(mixColor([72, 44, 26], state.tint, state.tintAlpha)));
+      px(tx - 9, ty - 26, 7, 2, rgba(mixColor([92, 58, 34], state.tint, state.tintAlpha)));
+      px(tx + 3, ty - 24, 7, 2, rgba(mixColor([72, 44, 26], state.tint, state.tintAlpha)));
+
+      const cx = tx + sway;
+      const cy = ty - 40;
+      const dark = rgba(mixColor([36, 92, 40], state.tint, state.tintAlpha));
+      const mid = rgba(mixColor([68, 152, 58], state.tint, state.tintAlpha));
+      const light = rgba(mixColor([118, 204, 82], state.tint, state.tintAlpha));
+      const tip = rgba(mixColor([158, 228, 108], state.tint, state.tintAlpha));
+
+      pixelCircle(cx - 12, cy + 5, 11, dark);
+      pixelCircle(cx + 12, cy + 5, 11, dark);
+      pixelCircle(cx, cy + 7, 12, dark);
+
+      pixelCircle(cx - 13, cy + 1, 10, mid);
+      pixelCircle(cx + 12, cy + 1, 10, mid);
+      pixelCircle(cx - 6, cy - 8, 11, mid);
+      pixelCircle(cx + 7, cy - 7, 10, mid);
+      pixelCircle(cx, cy, 13, mid);
+
+      pixelCircle(cx - 8, cy - 9, 7, light);
+      pixelCircle(cx - 13, cy - 2, 6, light);
+      pixelCircle(cx + 4, cy - 9, 6, light);
+      pixelCircle(cx - 7, cy - 11, 4, tip);
+    }
+
+    function drawHouse(time) {
+      const hx = 204;
+      const hy = 105;
+      const w = 44;
+      const h = 21;
+
+      pixelEllipse(hx + w / 2, hy + h + 1, 27, 3, "rgba(24, 54, 18, 0.32)");
+
+      const chimX = hx + 27;
+      const chimTop = hy - 14;
+      const chimBot = hy - 6;
+      px(chimX, chimTop, 5, chimBot - chimTop, rgba(mixColor([142, 48, 42], state.tint, state.tintAlpha)));
+      px(chimX - 1, chimTop - 1, 7, 1.5, rgba(mixColor([186, 66, 56], state.tint, state.tintAlpha)));
+
+      for (let i = 0; i < 6; i++) {
+        const prog = (time * 0.2 + i / 6) % 1;
+        const sx = chimX + 2.5 + Math.sin(prog * 5 + i) * 2.5 + prog * 5;
+        const sy = chimTop - (2 + prog * 15);
+        const r = Math.max(1, (1 - prog * 0.65) * 2.4);
+        pixelCircle(sx, sy, r, rgba(state.cloud), (1 - prog) * 0.52);
+      }
+
+      const roofRows = 10;
+      for (let r = 0; r < roofRows; r++) {
+        const span = 8 + r * 4;
+        const rx = hx + Math.floor(w / 2) - Math.floor(span / 2);
+        const ry = hy - roofRows + r;
+        const shW = Math.max(2, Math.floor(span * 0.34));
+        const baseRoof = r % 2 === 0 ? [204, 68, 56] : [182, 54, 44];
+        px(rx, ry, span - shW, 1, rgba(mixColor(baseRoof, state.tint, state.tintAlpha)));
+        px(rx + span - shW, ry, shW, 1, rgba(mixColor([134, 36, 30], state.tint, state.tintAlpha)));
+      }
+
+      px(hx, hy, w, h, rgba(mixColor([244, 232, 212], state.tint, state.tintAlpha)));
+      px(hx + w - 11, hy, 11, h, rgba(mixColor([212, 194, 168], state.tint, state.tintAlpha)));
+      px(hx, hy + h - 1.5, w, 1.5, rgba(mixColor([194, 174, 148], state.tint, state.tintAlpha)));
+
+      px(hx + 8, hy + 8, 8, 13, rgba(mixColor([116, 72, 44], state.tint, state.tintAlpha)));
+      px(hx + 14, hy + 14, 1, 1, "#ffd666");
+
+      const frameCol = rgba(mixColor([92, 58, 36], state.tint, state.tintAlpha));
+      const glassCol = rgba(moodIndex >= 2 ? [255, 222, 115] : [156, 224, 255]);
+      px(hx + 24, hy + 6, 11, 9, frameCol);
+      px(hx + 25, hy + 7, 9, 7, glassCol);
+      px(hx + 29, hy + 7, 1.5, 7, frameCol);
+      px(hx + 25, hy + 10.5, 9, 1.2, frameCol);
+    }
+
+    function drawGrassAndFlowers(time) {
+      for (const b of grassBlades) {
+        const sway = Math.round(Math.sin(time * 2.5 + b.phase) * 1.5);
+        const baseRgb = b.tone > 0.65 ? [92, 174, 58] : b.tone > 0.3 ? [74, 152, 48] : [56, 126, 38];
+        const tipRgb = b.tone > 0.5 ? [154, 224, 98] : [128, 204, 82];
+
+        for (let i = 0; i < b.h; i++) {
+          const dx = i >= b.h - 2 ? sway : 0;
+          const col = i === b.h - 1 ? tipRgb : baseRgb;
+          px(b.x + dx, b.y - i, 1, 1, rgba(mixColor(col, state.tint, state.tintAlpha)));
+        }
+      }
+
+      const stemCol = rgba(mixColor([54, 134, 42], state.tint, state.tintAlpha));
+      for (const fl of flowers) {
+        const sway = Math.round(Math.sin(time * 2.3 + fl.phase) * 1.2);
+        const fx = Math.round(fl.x + sway);
+        const fy = Math.round(fl.y - fl.stemH);
+
+        px(fl.x, fl.y - fl.stemH, 1, fl.stemH, stemCol);
+
+        const petalCol = rgba(mixColor(fl.petal, state.tint, state.tintAlpha));
+        const centerCol = rgba(mixColor(fl.center, state.tint, state.tintAlpha));
+        px(fx - 1, fy, 1, 1, petalCol);
+        px(fx + 1, fy, 1, 1, petalCol);
+        px(fx, fy - 1, 1, 1, petalCol);
+        px(fx, fy + 1, 1, 1, petalCol);
+        px(fx, fy, 1, 1, centerCol);
+      }
+    }
+
+    function drawPetals(dt, time) {
+      ctx.fillStyle = "rgba(255, 225, 235, 0.85)";
+      for (const pt of petals) {
+        pt.x += (pt.vx + Math.sin(time * 2 + pt.phase) * 3) * dt;
+        pt.y += pt.vy * dt;
+        if (pt.y > 152 || pt.x > W) {
+          pt.x = 45 + rand() * 45;
+          pt.y = 72 + rand() * 18;
+        }
+        ctx.fillRect(Math.round(pt.x), Math.round(pt.y), 1, 1);
+      }
+    }
+
+    let lastTime = performance.now();
+    function loop(now) {
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
+      const time = now / 1000;
+
+      const target = MOODS[moodIndex];
+      const ease = 1 - Math.exp(-10 * dt);
+      state.skyTop = mixColor(state.skyTop, target.skyTop, ease);
+      state.skyBot = mixColor(state.skyBot, target.skyBot, ease);
+      state.sun = mixColor(state.sun, target.sun, ease);
+      state.cloud = mixColor(state.cloud, target.cloud, ease);
+      state.tint = mixColor(state.tint, target.tint, ease);
+      state.sunX = lerp(state.sunX, target.sunX, ease);
+      state.sunY = lerp(state.sunY, target.sunY, ease);
+      state.tintAlpha = lerp(state.tintAlpha, target.tintAlpha, ease);
+      state.starAlpha = lerp(state.starAlpha, target.starAlpha, ease);
+
+      drawSky(time);
+      drawCloudsAndBirds(dt, time);
+      drawHillsAndWater(time);
+      drawTree(time);
+      drawHouse(time);
+      drawGrassAndFlowers(time);
+      drawPetals(dt, time);
+
+      if (state.tintAlpha > 0.005) {
+        px(0, 0, W, H, rgba(state.tint, state.tintAlpha));
+      }
+
+      requestAnimationFrame(loop);
+    }
+
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
